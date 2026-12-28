@@ -1,0 +1,9 @@
+# The virtual environment and Python's caches.
+.venv/
+__pycache__/
+.pytest_cache/
+*.egg-info/
+dist/
+# Your audio, pages and answers: the README's examples write here, and none of it belongs in git.
+out/
+renders/
