@@ -18,7 +18,7 @@ h1{font-size:clamp(22px,4vw,30px);margin:4px 0 6px}.muted{color:var(--muted)}
 .line{font-size:17px;margin:4px 0 16px;color:var(--muted)}
 .cards{display:grid;gap:12px}.cards.n2{grid-template-columns:1fr 1fr}.cards.n3{grid-template-columns:repeat(3,1fr)}.cards.n4{grid-template-columns:repeat(4,1fr)}.cards.n5{grid-template-columns:repeat(5,1fr)}.cards.n6{grid-template-columns:repeat(3,1fr)}
 .card{border:1px solid var(--line);border-radius:12px;padding:12px;text-align:center}.card.playing{border-color:var(--acc)}
-.tick{visibility:hidden;color:var(--ok);font-size:12px}.card.heard .tick{visibility:visible}
+.tick{visibility:hidden;color:var(--ok);font-size:12px}.card.heard .tick{visibility:visible}.card.failed .tick{visibility:visible;color:var(--acc)}
 .rankbadge{font:700 22px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--acc);min-height:30px}
 button{font:inherit;border:1px solid var(--line);background:transparent;color:var(--text);border-radius:10px;padding:10px 14px;cursor:pointer}
 button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
@@ -99,9 +99,17 @@ if (D.extra_pair_labels) $('keys').textContent = '1 and 2 play the clips. Arrow 
 function stop() { auds.forEach((a, i) => { a.pause(); cards[i].classList.remove('playing'); }); }
 function play(i) {
   const t = D.trials[cur]; if (!t || i >= t.clips.length) return;
-  stop(); auds[i].currentTime = 0; cards[i].classList.add('playing'); auds[i].play().catch(() => {}); last = i;
-  S.heard[t.id] = Object.assign({}, S.heard[t.id], {[i]: true}); save(); paint();
+  const a = auds[i];
+  stop(); if (a.error) a.load();
+  a.currentTime = 0; cards[i].classList.add('playing'); last = i;
+  a.play().catch(e => { if (!e || e.name !== 'AbortError') failed(a, i); }); // AbortError: another clip was started
 }
+// a clip counts as heard when its sound starts, never on the click: one that does not load is not heard
+function heard(a, i, t) {
+  S.heard[t.id] = Object.assign({}, S.heard[t.id], {[i]: true}); save();
+  if (auds[i] === a) { cards[i].classList.remove('failed'); paint(); }
+}
+function failed(a, i) { if (auds[i] === a) { cards[i].classList.remove('playing'); cards[i].classList.add('failed'); paint(); } }
 function go(i) { stop(); cur = Math.max(0, Math.min(D.trials.length - 1, i)); last = null; load(); }
 function advance() {
   const next = D.trials.findIndex((q, i) => i > cur && !done(q)), first = D.trials.findIndex(q => !done(q));
@@ -140,6 +148,7 @@ function load() {
       b.addEventListener('click', () => pickRank(i)); c.append(r, b);
     }
     const a = new Audio(); a.preload = 'auto'; a.src = src; a.addEventListener('ended', () => c.classList.remove('playing'));
+    a.addEventListener('playing', () => heard(a, i, t)); a.addEventListener('error', () => failed(a, i));
     box.append(c); auds.push(a); cards.push(c);
   });
   $('pairAnswers').querySelectorAll('.trial-extra').forEach(el => el.remove());
@@ -168,7 +177,8 @@ function paint() {
   $('q').textContent = t.kind === 'pair' ? (t.question || D.question_pair) : D.question_rank;
   $('text').textContent = t.text ? '“' + t.text + '”' : '';
   const h = S.heard[t.id] || {}, ok = heardAll(t), a = S.answers[t.id];
-  cards.forEach((c, i) => c.classList.toggle('heard', !!h[i]));
+  cards.forEach((c, i) => { c.classList.toggle('heard', !!h[i]); c.querySelector('.tick').textContent = c.classList.contains('failed') ? 'did not play' : 'heard'; });
+  const bad = L.split('').filter((_, i) => cards[i] && cards[i].classList.contains('failed'));
   $('pairAnswers').hidden = t.kind !== 'pair'; $('rankTools').hidden = t.kind !== 'rank';
   document.querySelectorAll('#pairAnswers button').forEach(b => { b.disabled = !ok; b.classList.toggle('on', t.kind === 'pair' && a !== undefined && String(a) === b.dataset.a); });
   if (t.kind === 'rank') {
@@ -179,7 +189,7 @@ function paint() {
       const b = c.querySelector('.pick'); b.disabled = !ok || at >= 0; b.classList.toggle('on', at >= 0);
     });
   }
-  $('hint').textContent = ok ? '' : 'Play every clip first; the answer unlocks once each was heard.';
+  $('hint').textContent = bad.length ? 'Clip ' + bad.join(', ') + ' did not play. The clips folder has to be beside this page; press play to try again. A call you cannot hear is left out.' : ok ? '' : 'Play every clip first; the answer unlocks once each was heard.';
   const chips = $('chips'); chips.replaceChildren();
   D.trials.forEach((q, i) => { const b = document.createElement('button'); b.textContent = String(i + 1);
     if (done(q)) b.classList.add('done'); if (i === cur) b.classList.add('cur'); b.addEventListener('click', () => go(i)); chips.append(b); });
@@ -208,7 +218,7 @@ document.addEventListener('keydown', e => {
   else if (e.code === 'Space') { e.preventDefault(); play(last === null ? 0 : last); }
 });
 function exportBody() {
-  // a heard-but-unmarked pair is 0 (no preference): the listener's ternary rule; an unranked set exports with an empty order
+  // a heard-but-unmarked pair is 0 (no preference); an unranked set exports with an empty order
   const answers = D.trials.map(t => {
     const a = S.answers[t.id], heard = heardAll(t);
     const row = {trial: t.id, kind: t.kind, line: t.line, heard};

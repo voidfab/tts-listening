@@ -48,6 +48,12 @@ found; set `HAPPY_DOM_PACKAGE_JSON` to a package.json whose `node_modules` holds
 For real voices, every file the arena writes (sets, pages, linked clips, answers, scores) belongs in a private
 folder, never in git.
 
+`page` writes each page's private key to `OUT/pages-keys/`, beside the pages folder and never inside it: a key says
+which clip is which, and the pages folder is what a listener is sent. `--key-dir` names another place. `page` warns when
+a key file is in the pages folder.
+
+Paths with `..` in them, symlinks and paths under a symlinked folder are refused.
+
 ## The manifest (`voice-tune-arena-manifest/1`)
 
 ```json
@@ -75,10 +81,15 @@ opaque entrant ids (`e01`, ...) and keep the meaning in `label`.
   incomplete block design. `balance` in the sets file reports appearances, concurrence (how often two entrants met)
   and the slot spread.
 - **Lines.** A trial reads the line its members have read least.
-- **Order and side.** Each entrant's display slots (A/B, A-D) are balanced; ties are broken at random.
+- **Order and side.** Each trial takes the display order (A/B, A-D) whose slots its members have had least, ties broken
+  at random. That evens the slots out and does not equalize them: an entrant with four pairs can sit on one side once
+  and on the other three times. `slot_spread` gives the fewest and the most times any entrant had any slot, zeros
+  counted; `score` tests the answers for a side bias.
 - **Repeats.** `--repeats` trials come back later in reverse order: in a later sitting when there is more than one,
   else at least four calls after the original. Every trial has the same kind of id, so a repeat is not marked.
-- **Sittings.** At most 12 calls a sitting (`--per-sitting`, never more), of even length.
+- **Sittings.** At most 12 calls a sitting (`--per-sitting`, never more), of even length. `page` adds one repeated pair
+  to a sitting that has none, so a sitting that would be full is planned one call shorter. `--no-repeat-catch` on both
+  commands plans and builds without that repeat.
 - **Blind.** `page` links each clip into `pages/clips/` under a salted hash name. The page holds no entrant id, label,
   source file name or repeat flag; the export holds trial ids and answers only, and `score` joins them to the sets file.
 - **Level match** (`page --level-match lufs|rms`, off by default). A louder clip tends to win a preference call, so a page that compares voices can play every clip at one loudness. Each clip is measured (ITU-R BS.1770-4 integrated loudness with K-weighting computed for the clip's own sample rate, or plain RMS), one common target is chosen (`--level-target`, default -23, lowered until no clip's peak passes `--level-ceiling`, default -1 dBFS), and a gain-only copy of each clip is written under its own salted name; the renders are never touched. The sets file gets `level_match`: the method, the target asked and used, and per clip the level before, the gain in dB, the level and peak after, and any clipped samples. Off, the page links the renders as before.
@@ -126,11 +137,13 @@ that asks only about the start should say "anything wrong" in its attention call
   ranking of two, so Bradley-Terry is Plackett-Luce with k = 2. A pair answered "no preference" is two half-weight
   stages, one each way. A partial ranking keeps only the stages it states.
 - **Fit.** Hunter's MM algorithm (Hunter 2004, Ann. Statist. 32(1)) with a weak prior: every entrant also wins and
-  loses once, at weight 0.5, against an anchor of strength 1, so an entrant that never won stays finite. Scores are
-  log-strengths centered to mean 0. `score` reports the joint fit, Bradley-Terry over pairs alone and Plackett-Luce
+  loses once, at weight 0.5, against an anchor of strength 1 (a Beta(0.5, 0.5) prior on its chance of beating the
+  anchor), so an entrant that never won stays finite. The fit is the peak of that posterior. Scores are log-strengths
+  centered to mean 0. `score` reports the joint fit, Bradley-Terry over pairs alone and Plackett-Luce
   over rank sets alone; when the three disagree on the top, the trial kinds disagree, which is itself a finding.
 - **Intervals.** A trial-level bootstrap (`--bootstrap`, default 1000 resamples): 95 % percentile intervals and
-  P(best), the share of resamples in which an entrant ranks first.
+  P(best), the share of resamples in which an entrant ranks first. The intervals run narrow on few answers: in
+  simulated designs of this size they held the true value 85 to 94 % of the time, so read them as about 90 %.
 - **Stopping rule.** The top is *separated* when its P(best) is at least `--stop-p` (0.95) and every entrant was judged
   at least 3 times. Until then `suggest` lists the rivals to put against the top next (P(best) at least 0.05, or an
   interval that overlaps the top's). The intended loop: one sitting, score, and when not separated a follow-up
@@ -139,6 +152,8 @@ that asks only about the start should say "anything wrong" in its attention call
   test. Rank sets: where the first pick sat, with a chi-square test against uniform.
 - **Consistency.** Each repeat against its original: pairs agree (same winner, or both no preference), half (one of
   the two was no preference) or flip; rank sets give Kendall's tau between the two orders and whether the top held.
+  With several listeners' files in one `score`, the fit uses every answer, but this check keeps one answer a trial (the
+  last file's): score each listener alone to read it.
 - **Answers not used.** `not_used` counts what the fit left out and why: `unheard` (a clip was never played),
   `rank_same` and `rank_unmarked`, `anything_else_wrong`, and `not_in_sets`. The last is mostly the repeat `page` adds
   to each sitting by default: it is written to that page's key and not to the sets file, so read it with

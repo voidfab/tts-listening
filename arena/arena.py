@@ -4,15 +4,17 @@ The question is preference for the job, an instruction-following assistant voice
 See README.md beside this file for the protocol and the statistics.
 
   arena.py generate MANIFEST.json --out SETS.json [--pairs 4] [--ranks 2] [--rank-size 4] [--repeats 2] [--seed 1]
-        [--per-sitting 12]
+        [--per-sitting 12] [--no-repeat-catch]
         balanced incomplete blocks of pairs and rank sets over the manifest's entrants (schema
         voice-tune-arena-manifest/1), randomized order and slots, a few reversed repeats, sittings of at most 12
+        with the repeat `page` adds counted in
   arena.py page SETS.json --out-dir DIR [--date YYYYMMDD] [--level-match off|lufs|rms] [--level-target -23]
-        [--level-ceiling -1] [--sitting N]
+        [--level-ceiling -1] [--sitting N] [--key-dir DIR-keys]
         one self-contained listen page per sitting (DIR/<name>-s<i>.html; file://, no server); the clips are linked
         into DIR/clips under opaque names, so neither the page nor a file name says which entrant plays. With
         --level-match (default off) each clip is a gain-only copy at one common loudness instead (arena_level.py),
-        and the gain applied to each clip is written into SETS.json under `level_match`
+        and the gain applied to each clip is written into SETS.json under `level_match`. Each page's
+        private key goes to DIR-keys, beside DIR: DIR is the folder a listener is sent
   arena.py score SETS.json ANSWERS.json [...] [--bootstrap 1000] [--seed 1] [--stop-p 0.95] [--json OUT.json]
         Bradley-Terry (pairs), Plackett-Luce (ranks) and the joint fit, bootstrap intervals, P(best), the stopping
         verdict, position bias and repeat consistency; labels come from the manifest's entrants. `not_used` counts
@@ -189,8 +191,9 @@ def level_clips(sets: dict, out_dir: Path, salt: str, level: dict) -> dict[str, 
 
 
 def key_path_for(page_path: Path) -> Path:
-    """The private listen key written beside a built arena page."""
-    return page_path.with_suffix(".key.json")
+    """A built page's private listen key: in PAGES-keys/ beside the pages folder, or beside the page (an older build)."""
+    page = Path(page_path)
+    return key_mod.find_key(key_mod.key_dir_for(page.parent) / page.with_suffix(".key.json").name)
 
 
 def _is_attention(trial: dict) -> bool:
@@ -299,12 +302,33 @@ def _inject_repeat_catch(sit_trials: list[dict], sitting_num: int, all_ids: set[
     return out
 
 
+def _budget_flags(
+    calls: int, listens: int, max_calls: int | None, max_listens: int | None, added_listens: int
+) -> str:
+    """The flags that would let this sitting through; `added_listens` is the clips of the repeat `page` added (0: none)."""
+    out = []
+    if added_listens and not (
+        (max_calls is not None and calls - 1 > max_calls)
+        or (max_listens is not None and listens - added_listens > max_listens)
+    ):
+        out.append("--no-repeat-catch (leaves out the repeated pair this command adds)")
+    raised = []
+    if max_calls is not None and calls > max_calls:
+        raised.append(f"--max-calls {calls}")
+    if max_listens is not None and listens > max_listens:
+        raised.append(f"--max-listens {listens}")
+    out.append(" and ".join(raised))
+    out.append("--trim-budget (drops calls)")
+    return ", or ".join(out)
+
+
 def _enforce_budget(
     sit_trials: list[dict],
     sitting_num: int,
     max_calls: int | None,
     max_listens: int | None,
     trim_budget: bool,
+    added_listens: int = 0,
 ) -> tuple[list[dict], list[str]]:
     def _over(items: list[dict]) -> bool:
         calls = len(items)
@@ -319,7 +343,8 @@ def _enforce_budget(
     if not trim_budget:
         raise SystemExit(
             f"sitting {sitting_num}: {calls} calls / {listens} listens exceeds budget "
-            f"(max_calls={max_calls}, max_listens={max_listens}); pass --trim-budget, --max-listens or --no-repeat-catch"
+            f"(max_calls={max_calls}, max_listens={max_listens}); pass "
+            + _budget_flags(calls, listens, max_calls, max_listens, added_listens)
         )
     protected_ids = {t["repeat_of"] for t in kept if isinstance(t.get("repeat_of"), str)} | {
         t["repeat_of"]["trial"]
@@ -464,7 +489,7 @@ def build_pages(
     attention_other_option: bool = True,
 ) -> list[Path]:
     """One page per sitting (or only `sitting`), with one counterbalanced repeated-pair catch and a private listen
-    key file beside the page by default. The page carries no entrant id, no source file name and no repeat flag:
+    key file by default, in `key_dir` or in OUT_DIR-keys/ (never in the folder a listener is sent). The page carries no entrant id, no source file name and no repeat flag:
     it stays blind. Enforces `max_calls` (12) and `max_listens` (36) per sitting (refusing or trimming when asked).
     Attention calls include an explicit 'Anything else wrong' option by default."""
     labels = sets.get("answer_labels_pair")
@@ -483,7 +508,8 @@ def build_pages(
         raise ValueError(f"invalid sets name for page output: {raw_name!r}")
     out_dir = key_mod._guard_path_syntax(out_dir, "out-dir")
     out_dir.mkdir(parents=True, exist_ok=True)
-    if write_key and key_dir is not None:
+    if write_key:
+        key_dir = key_mod.key_dir_for(out_dir) if key_dir is None else key_dir
         key_dir = key_mod._guard_path_syntax(key_dir, "key-dir")
         key_dir.mkdir(parents=True, exist_ok=True)
     page = _sio.read_text_safe(TEMPLATE)
@@ -496,10 +522,12 @@ def build_pages(
         if sitting is not None and i != sitting:
             continue
         sit_trials = [dict(t) for t in sets["trials"] if t["sitting"] == i]
+        planned = sum(len(t["clips"]) for t in sit_trials)
         if repeat_catch:
             sit_rng = random.Random(f"{salt}|repeat-catch|{i}")
             sit_trials = _inject_repeat_catch(sit_trials, i, all_ids, sit_rng)
-        sit_trials, trimmed = _enforce_budget(sit_trials, i, max_calls, max_listens, trim_budget)
+        added = sum(len(t["clips"]) for t in sit_trials) - planned
+        sit_trials, trimmed = _enforce_budget(sit_trials, i, max_calls, max_listens, trim_budget, added)
         page_clips_by_trial: dict[str, list[str]] = {}
         trials = []
         for t in sit_trials:
@@ -561,7 +589,7 @@ def build_pages(
             forbid_same_as=[],
         )
         if write_key:
-            kp = (key_dir / key_path_for(p).name) if key_dir is not None else key_path_for(p)
+            kp = key_dir / p.with_suffix(".key.json").name
             key_doc = build_key(
                 sets,
                 i,
@@ -717,6 +745,11 @@ def main(argv: list[str] | None = None) -> int:
         default=design.DEFAULT_MAX_LISTENS,
         help="max clip listens per sitting beside --per-sitting (0 for no listen cap)",
     )
+    g.add_argument(
+        "--no-repeat-catch",
+        action="store_true",
+        help="leave no room for the repeated pair `page` adds (then give `page` the same flag)",
+    )
     pg = sub.add_parser("page")
     pg.add_argument("sets", type=Path)
     pg.add_argument("--out-dir", type=Path, required=True)
@@ -731,8 +764,8 @@ def main(argv: list[str] | None = None) -> int:
     pg.add_argument("--level-ceiling", type=float, default=-1.0, help="no clip's peak above this after its gain")
     pg.add_argument("--sitting", type=int, help="build only this sitting's page")
     pg.add_argument("--no-repeat-catch", action="store_true", help="skip the default within-page repeated-pair catch")
-    pg.add_argument("--no-key", action="store_true", help="do not write the private key file beside each page")
-    pg.add_argument("--key-dir", type=Path, help="folder for key files (default: beside each page)")
+    pg.add_argument("--no-key", action="store_true", help="do not write each page's private key file")
+    pg.add_argument("--key-dir", type=Path, help="folder for key files (default: OUT_DIR-keys, beside OUT_DIR)")
     pg.add_argument("--max-calls", type=int, default=DEFAULT_MAX_CALLS, help="per-sitting call cap (default 12)")
     pg.add_argument(
         "--max-listens",
@@ -786,6 +819,7 @@ def main(argv: list[str] | None = None) -> int:
                 seed=a.seed,
                 per_sitting=a.per_sitting,
                 max_listens=None if a.max_listens == 0 else a.max_listens,
+                repeat_catch=not a.no_repeat_catch,
             )
             key_mod._write_text_atomic(
                 a.out,
@@ -835,6 +869,15 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         for p in pages:
             print(p)
+        if pages and not a.no_key:
+            print(f"keys (keep them from the listener): {a.key_dir or key_mod.key_dir_for(a.out_dir)}", file=sys.stderr)
+        inside = sorted(p.name for p in a.out_dir.glob("*.key.json"))
+        if inside:
+            print(
+                f"warning: {a.out_dir} holds key files, which say which clip is which; move them out before you send "
+                f"that folder: {', '.join(inside)}",
+                file=sys.stderr,
+            )
         if level:
             lm = sets["level_match"]
             print(

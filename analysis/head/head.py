@@ -197,8 +197,15 @@ def jsonl(path: Path) -> list[dict]:
     return [json.loads(x, parse_constant=_sio.reject_nonfinite) for x in _sio.read_text_safe(Path(path)).splitlines() if x.strip()]
 
 
+def rows_of(path: Path) -> list[dict]:
+    """The rows of a file a command was told to read: one that is not there is an error, never an empty answer."""
+    if not Path(path).is_file():
+        raise FileNotFoundError(f"{path} is not there; this command reads it and does not make it")
+    return jsonl(path)
+
+
 def read_starts(path: Path) -> dict[str, float]:
-    return {r["id"]: float(r["t_w1"]) for r in jsonl(path) if r.get("t_w1") is not None}
+    return {r["id"]: float(r["t_w1"]) for r in rows_of(path) if r.get("t_w1") is not None}
 
 
 # ---------------------------------------------------------------- the gate
@@ -216,7 +223,7 @@ def judge(x: np.ndarray, sr: int, t_w1: float | None) -> dict:
 
 def gate_run(run: Path, starts: dict[str, float], renders: str = "renders") -> dict:
     run = Path(run)
-    rows = jsonl(run / "gates.jsonl")
+    rows = rows_of(run / "gates.jsonl")
     n = flagged_n = newly = no_words = 0
     for r in rows:
         p = run / renders / f"{r['id']}.wav"
@@ -238,10 +245,11 @@ def gate_run(run: Path, starts: dict[str, float], renders: str = "renders") -> d
 
 def trim_run(run: Path, starts: dict[str, float], out: Path, renders: str = "renders", pad_s: float = TRIM_PAD_S,
              fade_s: float = TRIM_FADE_S) -> dict:
+    rows = rows_of(Path(run) / "gates.jsonl")
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     done = 0
-    for r in jsonl(Path(run) / "gates.jsonl"):
+    for r in rows:
         if not r.get("head_contamination"):
             continue
         x, sr = read_wav(Path(run) / renders / f"{r['id']}.wav")
@@ -273,8 +281,16 @@ def main(argv: list[str] | None = None) -> int:
     t.add_argument("--pad", type=float, default=TRIM_PAD_S)
     t.add_argument("--fade", type=float, default=TRIM_FADE_S)
     a = ap.parse_args(argv)
+    try:
+        return _run(a)
+    except FileNotFoundError as err:
+        print(f"head: {err}", file=sys.stderr)
+        return 2
+
+
+def _run(a: argparse.Namespace) -> int:
     if a.cmd == "words":
-        starts = first_word_starts(jsonl(a.qwen))
+        starts = first_word_starts(rows_of(a.qwen))
         _sio.write_text_atomic(a.out, "".join(json.dumps({"id": k, "t_w1": round(v, 4)}, allow_nan=False) + "\n" for k, v in sorted(starts.items())))
         print(json.dumps({"words": len(starts)}, allow_nan=False))
         return 0

@@ -224,12 +224,12 @@ def test_duplicate_pair_and_cli_exit_codes_and_self_test(tmp_path: Path, capsys:
 
 
 def test_sad_crosstalk_orthogonal_moods_pass() -> None:
-    assert set(NON_SAD_MOODS) == {"empathetic", "calm_brief", "operator_dry", "sarcastic", "curious"}
+    assert set(NON_SAD_MOODS) == {"empathetic", "calm", "dry", "sarcastic", "curious"}
     vectors: dict[str, tuple[float, ...]] = {
         "sad": (1.0, 0.0, 0.0, 0.0, 0.0, 0.0),
         "empathetic": (0.0, 1.0, 0.0, 0.0, 0.0, 0.0),
-        "calm_brief": (0.0, 0.0, 1.0, 0.0, 0.0, 0.0),
-        "operator_dry": (0.0, 0.0, 0.0, 1.0, 0.0, 0.0),
+        "calm": (0.0, 0.0, 1.0, 0.0, 0.0, 0.0),
+        "dry": (0.0, 0.0, 0.0, 1.0, 0.0, 0.0),
         "sarcastic": (0.0, 0.0, 0.0, 0.0, 1.0, 0.0),
         "curious": (-0.25, 0.0, 0.0, 0.0, 0.0, 1.0),
     }
@@ -246,7 +246,7 @@ def test_sad_crosstalk_orthogonal_moods_pass() -> None:
     assert rep["failures"] == []
     assert rep["max_observed_sad_cosine"] <= 0.0
     assert rep["max_observed_non_sad_p_sad"] == pytest.approx(0.06, abs=1e-6)
-    for m in ("empathetic", "calm_brief", "operator_dry", "sarcastic"):
+    for m in ("empathetic", "calm", "dry", "sarcastic"):
         assert rep["per_mood"][m]["cosine_to_sad"] == pytest.approx(0.0, abs=1e-6)
         assert rep["per_mood"][m]["orthogonal_ratio"] == pytest.approx(1.0, abs=1e-6)
     assert rep["per_mood"]["curious"]["cosine_to_sad"] < 0.0
@@ -257,13 +257,13 @@ def test_sad_crosstalk_breach_detected_on_projection_and_p_sad() -> None:
     vectors: dict[str, tuple[float, ...]] = {
         "sad": (1.0, 0.0, 0.0),
         "empathetic": (0.85, 0.52, 0.0),
-        "calm_brief": (0.05, 0.99, 0.0),
-        "operator_dry": (0.0, 0.0, 1.0),
+        "calm": (0.05, 0.99, 0.0),
+        "dry": (0.0, 0.0, 1.0),
     }
     p_sad_by_mood = {
         "empathetic": 0.12,
-        "calm_brief": 0.24,
-        "operator_dry": 0.05,
+        "calm": 0.24,
+        "dry": 0.05,
     }
     rep = audit_sad_crosstalk(
         vectors,
@@ -273,7 +273,7 @@ def test_sad_crosstalk_breach_detected_on_projection_and_p_sad() -> None:
     )
     assert rep["passed"] is False
     assert any(f.startswith("sad_projection_breach:empathetic:") for f in rep["failures"])
-    assert any(f.startswith("sad_crosstalk_p_sad_breach:calm_brief:") for f in rep["failures"])
+    assert any(f.startswith("sad_crosstalk_p_sad_breach:calm:") for f in rep["failures"])
     assert rep["per_mood"]["empathetic"]["orthogonal_ratio"] < 0.60
 
 
@@ -281,8 +281,8 @@ def test_sad_crosstalk_breach_detected_on_projection_and_p_sad() -> None:
     "bad_vectors,bad_p_sad",
     [
         ({"sad": (1.0, 0.0), "empathetic": (math.nan, 1.0)}, None),
-        ({"sad": (1.0, 0.0), "calm_brief": (math.inf, 0.0)}, None),
-        ({"sad": (-math.inf, 0.0), "operator_dry": (0.0, 1.0)}, None),
+        ({"sad": (1.0, 0.0), "calm": (math.inf, 0.0)}, None),
+        ({"sad": (-math.inf, 0.0), "dry": (0.0, 1.0)}, None),
         ({"sad": (0.0, 0.0), "sarcastic": (0.0, 1.0)}, None),
         ({"sad": (1.0, 0.0), "curious": (0.0, 1.0, 0.0)}, None),
         ({"sad": (1.0, 0.0), "empathetic": (0.0, 1.0)}, {"empathetic": math.nan}),

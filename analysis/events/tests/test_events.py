@@ -437,6 +437,14 @@ def test_regating_a_run_as_1_7b_clears_an_earlier_refusal(tmp_path):
     assert rows[0]["nv_warn"] and rows[1]["nv_warn"]
 
 
+def test_a_run_with_no_gates_file_is_an_error_not_a_zero(tmp_path, capsys):
+    model, run = _gate_fixture(tmp_path)
+    (run / "gates.jsonl").rename(tmp_path / "elsewhere.jsonl")
+    assert E.main(["gate", str(run), str(model), "--engine", "0.6b"]) == 2
+    got = capsys.readouterr()
+    assert got.out == "" and "gates.jsonl" in got.err and not (run / "gates.jsonl").exists()
+
+
 def test_an_unknown_engine_is_refused(tmp_path):
     model, run = _gate_fixture(tmp_path)
     with pytest.raises(ValueError, match="engine"):

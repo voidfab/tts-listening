@@ -376,7 +376,7 @@ def check_file(run_dir: Path, name: str = "render", *, once: bool = False) -> di
         raise PlanError(f"{target} may not be a symlink")
     if not path.is_file():
         raise PlanError(
-            f"{target} is absent: freeze the plan before rendering (python -m voicetune evidence freeze"
+            f"{target} is absent: freeze the plan before rendering (python -m voicetune.evidence RUN freeze"
             f"{'' if name == 'render' else ' --name ' + name}); it is made from {source}"
         )
     return check(_read_frozen_plan(path), read_jsonl(run_dir / log), attempts=not once)
@@ -390,7 +390,7 @@ def main(argv: Sequence[str], run_dir: Path) -> int:
     2 refused."""
     import argparse
 
-    ap = argparse.ArgumentParser(prog="voicetune evidence", description=__doc__.splitlines()[0])
+    ap = argparse.ArgumentParser(prog="python -m voicetune.evidence RUN", description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     for cmd, text in (("freeze", "freeze the render plan before any render"), ("check", "exact coverage after")):
         p = sub.add_parser(cmd, help=text)

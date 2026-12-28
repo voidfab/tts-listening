@@ -12,7 +12,8 @@ The design is greedy and seeded, so the same manifest and seed always give the s
 - the line a trial reads is the one its members have read least;
 - each entrant's display slots (A/B, or A/B/C/D) are balanced, then the slot order is chosen at random among ties;
 - a few trials are repeated later with the order reversed: the consistency check;
-- trials are shuffled into sittings of at most 12 calls (the listener's rule for a listening sitting), and a repeat always lands
+- one call is left free for the repeat `arena.py page` adds to a sitting, so its page stays within the same 12;
+- trials are shuffled into sittings of at most 12 calls (longer ones tire a listener), and a repeat always lands
   in a later sitting than its original when there is more than one sitting.
 
 Standard library only.
@@ -42,8 +43,8 @@ DEFAULT_QUESTION_RANK = "Rank these by which you would rather hear the assistant
 DEFAULT_PURPOSE = (
     "Pick the reading you would rather have as the assistant's everyday voice for this line: clear, natural, well "
     "paced, pleasant to hear again tomorrow. This is not about which one sounds more like a mood or a character. "
-    "Play every clip first; the answer unlocks once each was heard. Same is allowed in a pair. Names stay hidden "
-    "until you export."
+    "Play every clip first; the answer unlocks once each was heard. Same is allowed in a pair. The page never "
+    "says which voice is which."
 )
 
 
@@ -239,8 +240,10 @@ def generate(
     seed: int = 1,
     per_sitting: int = MAX_PER_SITTING,
     max_listens: int | None = DEFAULT_MAX_LISTENS,
+    repeat_catch: bool = True,
 ) -> dict:
-    """The sets file (schema voice-tune-arena-sets/1) for a loaded manifest."""
+    """The sets file (schema voice-tune-arena-sets/1) for a loaded manifest. `repeat_catch`: leave every sitting room
+    for the repeated pair `arena.py page` adds; a design that has the room already is the same either way."""
     if per_sitting < 1 or per_sitting > MAX_PER_SITTING:
         raise DesignError(f"per_sitting must be 1..{MAX_PER_SITTING}")
     if max_listens is not None and max_listens < 1:
@@ -300,7 +303,12 @@ def generate(
     rng.shuffle(trials)
     for i, t in enumerate(trials, 1):
         t["id"] = f"o{i:03d}"
+    state = rng.getstate()
     sittings = _place(trials, repeats, per_sitting, rng, max_listens=max_listens)
+    if repeat_catch and any(_no_room_for_repeat(s, max_listens) for s in sittings):
+        rng.setstate(state)
+        listens = None if max_listens is None else max(max_trial_clips, max_listens - 2)
+        sittings = _place(trials, repeats, min(per_sitting, MAX_PER_SITTING - 1), rng, max_listens=listens)
     ordered = [t for s in sittings for t in s]
     renum = {
         t["id"]: f"t{i:03d}" for i, t in enumerate(ordered, 1)
@@ -341,6 +349,16 @@ def generate(
 
 def _listens(sitting: list[dict]) -> int:
     return sum(len(t["clips"]) for t in sitting)
+
+
+def _no_room_for_repeat(sitting: list[dict], max_listens: int | None) -> bool:
+    """Whether the pair `arena.py page` repeats would push this sitting past 12 calls or `max_listens`. A sitting with
+    no pair, or with a pair's repeat already in it, gets none."""
+    ids = {t["id"] for t in sitting}
+    pairs = [t for t in sitting if t["kind"] == "pair"]
+    if not pairs or any(t.get("repeat_of") in ids for t in pairs):
+        return False
+    return len(sitting) >= MAX_PER_SITTING or (max_listens is not None and _listens(sitting) + 2 > max_listens)
 
 
 def _twin(t: dict, j: int) -> dict:
@@ -475,7 +493,8 @@ def _place(
 
 
 def balance(trials: list[dict]) -> dict:
-    """The design's balance, over the trials that are not repeats."""
+    """The design's balance, over the trials that are not repeats. `slot_spread` is the fewest and the most times any
+    entrant had any slot of a kind it was in; a slot it never had counts as 0."""
     seen: Counter = Counter()
     meet: Counter = Counter()
     slot: dict[str, Counter] = defaultdict(Counter)
@@ -494,5 +513,9 @@ def balance(trials: list[dict]) -> dict:
         "appearances": [min(seen.values()), max(seen.values())] if seen else [0, 0],
         "concurrence": [min(meet.values()), max(meet.values())] if meet else [0, 0],
         "pairs_met": len(meet),
-        "slot_spread": {k: [min(c.values()), max(c.values())] for k, c in slot.items()},
+        "slot_spread": {
+            k: [min(n), max(n)]
+            for k, c in slot.items()
+            for n in [[c[(a, i)] for a in {a for a, _ in c} for i in range(1 + max(i for _, i in c))]]
+        },
     }

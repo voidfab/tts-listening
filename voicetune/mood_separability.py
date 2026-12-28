@@ -48,7 +48,7 @@ FISHER_ZERO_WITHIN_EPS = 1e-6
 FLOAT_EPS = 1e-12
 
 SAD_MOOD_NAME = "sad"
-NON_SAD_MOODS: tuple[str, ...] = ("empathetic", "calm_brief", "operator_dry", "sarcastic", "curious")
+NON_SAD_MOODS: tuple[str, ...] = ("empathetic", "calm", "dry", "sarcastic", "curious")
 DEFAULT_MAX_SAD_COSINE = 0.25
 DEFAULT_MAX_NON_SAD_P_SAD = 0.20
 
@@ -770,8 +770,8 @@ def _run_self_test() -> dict[str, Any]:
         {
             "sad": (1.0, 0.0, 0.0, 0.0, 0.0, 0.0),
             "empathetic": (0.0, 1.0, 0.0, 0.0, 0.0, 0.0),
-            "calm_brief": (0.0, 0.0, 1.0, 0.0, 0.0, 0.0),
-            "operator_dry": (0.0, 0.0, 0.0, 1.0, 0.0, 0.0),
+            "calm": (0.0, 0.0, 1.0, 0.0, 0.0, 0.0),
+            "dry": (0.0, 0.0, 0.0, 1.0, 0.0, 0.0),
             "sarcastic": (0.0, 0.0, 0.0, 0.0, 1.0, 0.0),
             "curious": (0.0, 0.0, 0.0, 0.0, 0.0, 1.0),
         },

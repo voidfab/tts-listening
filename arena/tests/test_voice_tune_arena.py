@@ -95,6 +95,73 @@ def test_pools_never_mix():
         assert len({int(e[1:]) < 4 for e in t["entrants"]}) == 1
 
 
+def test_slot_spread_counts_the_slots_an_entrant_never_had():
+    trials = [{"kind": "pair", "entrants": ["a", "b"]}, {"kind": "pair", "entrants": ["a", "c"]}]
+    assert design.balance(trials)["slot_spread"] == {"pair": [0, 2]}, "a was never on the right"
+
+
+def test_generate_leaves_room_for_the_repeat_page_adds(tmp_path, capsys):
+    """11 entrants, 4 pairs each and 2 repeats fill two sittings to 12; `page` then added a 13th call and refused."""
+    m = arena.demo(tmp_path / "demo", entrants=11, lines=3)
+    sets_p = tmp_path / "sets.json"
+    assert arena.main(["generate", str(m), "--out", str(sets_p), "--ranks", "0"]) == 0
+    assert arena.main(["page", str(sets_p), "--out-dir", str(tmp_path / "pages")]) == 0
+    pages = [Path(p) for p in capsys.readouterr().out.splitlines() if p.endswith(".html")]
+    assert pages and all(json.loads(arena.key_path_for(p).read_text())["budget"]["calls"] <= 12 for p in pages)
+    # two arms, 12 pairs: one full page without the page's repeat, when both commands are told so
+    two = arena.demo(tmp_path / "two", entrants=2, lines=12)
+    args = ["generate", str(two), "--out", str(sets_p), "--pairs", "12", "--ranks", "0", "--repeats", "0"]
+    assert arena.main([*args, "--no-repeat-catch"]) == 0
+    assert json.loads(sets_p.read_text())["sittings"] == 1
+    assert arena.main(["page", str(sets_p), "--out-dir", str(tmp_path / "one"), "--no-repeat-catch"]) == 0
+
+
+def test_a_design_with_room_already_is_not_changed_by_the_reserved_call():
+    m = manifest(6, 3)
+    a = design.generate(m, pairs_per_entrant=4, ranks_per_entrant=2, seed=1)
+    assert max(a["balance"]["calls_per_sitting"]) < 12
+    assert a == design.generate(m, pairs_per_entrant=4, ranks_per_entrant=2, seed=1, repeat_catch=False)
+
+
+def test_an_over_budget_page_names_the_flags_that_help(tmp_path):
+    m = design.load_manifest(arena.demo(tmp_path / "demo", entrants=2, lines=12))
+    full = design.generate(m, pairs_per_entrant=12, ranks_per_entrant=0, repeats=0, repeat_catch=False)
+    with pytest.raises(SystemExit) as e:
+        arena.build_pages(full, tmp_path / "pages")
+    msg = str(e.value)
+    assert "--no-repeat-catch" in msg and "--max-calls 13" in msg and "--trim-budget" in msg
+    assert "--max-listens" not in msg, "26 listens fit: raising that cap changes nothing"
+    with pytest.raises(SystemExit) as e:
+        arena.build_pages(full, tmp_path / "pages", max_listens=20, max_calls=20, repeat_catch=False)
+    msg = str(e.value)
+    assert "--max-listens 24" in msg and "--max-calls" not in msg and "--no-repeat-catch" not in msg
+
+
+def test_the_key_is_never_written_into_the_folder_a_listener_gets(tmp_path, capsys):
+    m = arena.demo(tmp_path / "demo", entrants=4, lines=2)
+    sets_p, pages = tmp_path / "sets.json", tmp_path / "pages"
+    assert arena.main(["generate", str(m), "--out", str(sets_p), "--pairs", "2", "--ranks", "0"]) == 0
+    assert arena.main(["page", str(sets_p), "--out-dir", str(pages)]) == 0
+    assert "pages-keys" in capsys.readouterr().err, "the command says where the keys went"
+    assert not list(pages.rglob("*key*"))
+    key = tmp_path / "pages-keys" / "demo-arena-s1.key.json"
+    assert key.is_file() and arena.key_path_for(pages / "demo-arena-s1.html") == key
+    doc = json.loads(key.read_text())
+    ans = tmp_path / "ans.json"
+    ans.write_text(json.dumps({"schema": arena.ANSWERS_SCHEMA, "name": doc["name"], "sitting": 1,
+                               "answers": [_row(t["trial"], answer=-1, marked=True) for t in doc["trials"]]}))
+    # the place it used to be still decodes, and so does a key that is still there
+    beside = pages / key.name
+    assert arena.key_mod.main(["decode", str(beside), str(ans)]) == 0
+    beside.write_bytes(key.read_bytes())
+    key.rename(tmp_path / "moved.json")
+    assert arena.key_path_for(pages / "demo-arena-s1.html") == beside
+    assert arena.key_mod.main(["decode", str(key), str(ans)]) == 0
+    capsys.readouterr()
+    assert arena.main(["page", str(sets_p), "--out-dir", str(pages)]) == 0
+    assert "demo-arena-s1.key.json" in capsys.readouterr().err, "an older key left in the folder is named"
+
+
 def test_design_is_seeded():
     m = manifest()
     assert design.generate(m, seed=9) == design.generate(m, seed=9)
@@ -154,6 +221,28 @@ def test_fit_recovers_planted_order(kinds):
     assert ids[int(np.argmax(est))] in ("e0", "e1")
 
 
+@pytest.mark.parametrize("n,pairs,ranks", [(2, 12, 0), (6, 4, 2), (11, 4, 0), (8, 24, 12)])
+def test_the_fit_is_the_peak_of_the_documented_prior(n, pairs, ranks):
+    """At the peak, each entrant's wins (its prior win counted) equal the wins its strength expects of its stages and
+    of its two prior calls against the anchor. The strengths come back centered, so the anchor's offset is solved for."""
+    sets = design.generate(manifest(n, 12), pairs_per_entrant=pairs, ranks_per_entrant=ranks, repeats=2, seed=3)
+    ids = [e["id"] for e in sets["entrants"]]
+    obs = fit.observations(sets, fit.simulate(sets, {a: 1.5 - 0.4 * i for i, a in enumerate(ids)}, seed=5))
+    est, prior = fit.fit_pl(obs, ids), 0.5
+    m, wins, wts = fit._arrays(obs, ids)
+
+    def slope(shift: float) -> np.ndarray:
+        g = np.exp(est + shift)
+        expected = g * ((wts / (m @ g)) @ m) + 2 * prior * g / (1 + g)
+        return np.bincount(wins, weights=wts, minlength=n) + prior - expected
+
+    lo, hi = -10.0, 10.0  # the summed slope falls as the shift grows
+    for _ in range(80):
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if slope(mid).sum() > 0 else (lo, mid)
+    assert np.abs(slope(lo)).max() < 1e-6
+
+
 def test_stop_rule_separates_a_clear_top_and_not_a_flat_field():
     sets = design.generate(manifest(5, 6), pairs_per_entrant=12, ranks_per_entrant=8, repeats=0, seed=2)
     ids = [e["id"] for e in sets["entrants"]]
@@ -184,6 +273,39 @@ def test_consistency_reads_repeats_through_the_reversal():
     assert c["pairs"]["flip"] == 0
     if c["ranks"]["n"]:
         assert c["ranks"]["mean_tau"] > 0.9
+
+
+# (x, df) -> the upper tail, from scipy.stats.chi2.sf; the odd and even degrees of freedom a page can reach, and more
+CHI2_SF = [
+    (0.5, 1, 0.47950012218695337),
+    (3.841, 1, 0.05001368376395669),
+    (2.0, 2, 0.36787944117144245),
+    (1.143, 3, 0.7667051444729499),
+    (7.815, 3, 0.04999390297488388),
+    (28.667, 3, 2.6308590475636965e-06),
+    (120.0, 3, 7.716790355634162e-26),
+    (9.0, 4, 0.06109948096033269),
+    (0.02, 5, 0.999997012398468),
+    (11.07, 5, 0.05000961862240546),
+    (40.0, 11, 3.577512452765522e-05),
+    (300.0, 40, 1.4955969722726186e-41),
+]
+
+
+def test_chi2_sf_matches_a_fixed_table():
+    for x, df, want in CHI2_SF:
+        assert fit.chi2_sf(x, df) == pytest.approx(want, rel=1e-10, abs=1e-300), (x, df)
+    assert fit.chi2_sf(0.0, 3) == 1.0 and fit.chi2_sf(-1.0, 3) == 1.0 and fit.chi2_sf(1e5, 3) == 0.0
+    assert fit.chi2_sf is arena.key_mod.chi2_sf, "one implementation"
+    with pytest.raises(ValueError):
+        fit.chi2_sf(1.0, 2.5)
+
+
+def test_chi2_sf_matches_scipy():
+    stats = pytest.importorskip("scipy.stats")
+    for df in range(1, 41):
+        for x in (1e-6, 0.01, 0.5, 1.0, 2.0, df - 0.5, df + 2.0, 3.0 * df, 60.0, 300.0):
+            assert fit.chi2_sf(x, df) == pytest.approx(float(stats.chi2.sf(x, df)), rel=1e-10), (x, df)
 
 
 def test_stats_helpers():
@@ -359,7 +481,7 @@ const {Window} = createRequire(from)('happy-dom');
 const window = new Window({url: 'file:///arena.html', settings: {enableJavaScriptEvaluation: true, suppressInsecureJavaScriptEnvironmentWarning: true,
   disableJavaScriptFileLoading: true, disableCSSFileLoading: true, navigation: {disableMainFrameNavigation: true}}});
 const plays = [];
-window.HTMLMediaElement.prototype.play = function () { plays.push(this.src); return Promise.resolve(); };
+window.HTMLMediaElement.prototype.play = function () { plays.push(this.src); this.dispatchEvent(new window.Event('playing')); return Promise.resolve(); };
 window.HTMLMediaElement.prototype.pause = function () {};
 const errors = [];
 window.addEventListener('error', (e) => errors.push(String(e.error || e.message)));
@@ -470,6 +592,51 @@ def test_page_flow_in_happy_dom(tmp_path, rank_size):
         "marked": True,
     }
     assert out["sameOnlyThere"] == [out["sameRank"]["trial"]]
+
+
+BAD_CLIP_JS = r"""// One pair whose first clip does not load: a click on it is no listen, and the page says so.
+import {readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
+const [page, from] = process.argv.slice(2);
+const {Window} = createRequire(from)('happy-dom');
+const window = new Window({url: 'file:///arena.html', settings: {enableJavaScriptEvaluation: true, suppressInsecureJavaScriptEnvironmentWarning: true,
+  disableJavaScriptFileLoading: true, disableCSSFileLoading: true, navigation: {disableMainFrameNavigation: true}}});
+let broken = true;
+window.HTMLMediaElement.prototype.load = function () {};
+window.HTMLMediaElement.prototype.pause = function () {};
+window.HTMLMediaElement.prototype.play = function () {
+  if (broken) { this.dispatchEvent(new window.Event('error')); return Promise.reject(Object.assign(new Error('no source'), {name: 'NotSupportedError'})); }
+  this.dispatchEvent(new window.Event('playing')); return Promise.resolve();
+};
+window.document.write(readFileSync(page, 'utf8'));
+await window.happyDOM.waitUntilComplete();
+const d = window.document, plays = d.querySelectorAll('.play');
+const look = () => ({heard: d.querySelectorAll('.card.heard').length, locked: d.querySelector('#pairAnswers button').disabled,
+  hint: d.getElementById('hint').textContent});
+plays[0].click(); await window.happyDOM.waitUntilComplete();
+const out = {failed: look()};
+broken = false;
+d.querySelectorAll('.play')[0].click(); d.querySelectorAll('.play')[1].click(); await window.happyDOM.waitUntilComplete();
+out.played = look();
+console.log(JSON.stringify(out));
+await window.happyDOM.close();
+"""
+
+
+def test_a_clip_that_does_not_play_is_not_heard(tmp_path):
+    node, pkg = shutil.which("node"), _happy_dom()
+    if not node or not pkg:
+        pytest.skip("node and happy-dom are needed for the page flow check")
+    m = arena.demo(tmp_path / "demo", entrants=2, lines=2)
+    sets = design.generate(design.load_manifest(m), pairs_per_entrant=1, ranks_per_entrant=0, repeats=0)
+    page = arena.build_pages(sets, tmp_path / "pages")[0]
+    check = tmp_path / "bad_clip.mjs"
+    check.write_text(BAD_CLIP_JS)
+    run = subprocess.run([node, str(check), str(page), pkg], capture_output=True, text=True, timeout=120, check=True)
+    out = json.loads(run.stdout.strip().splitlines()[-1])
+    assert out["failed"]["heard"] == 0 and out["failed"]["locked"]
+    assert "Clip A" in out["failed"]["hint"] and "clips folder" in out["failed"]["hint"]
+    assert out["played"] == {"heard": 2, "locked": False, "hint": ""}
 
 
 # ---------------------------------------------------------------- level match (page --level-match)
@@ -718,7 +885,9 @@ def test_write_gain_blind_clip_and_build_pages_harden_symlinks_and_partial_write
 
     pre_key_dir = tmp_path / "pages_pre_key_sym"
     pre_key_dir.mkdir()
-    (pre_key_dir / "lvl-s1.key.json").symlink_to(dst_ok)
+    pre_keys = tmp_path / "pages_pre_key_sym-keys"
+    pre_keys.mkdir()
+    (pre_keys / "lvl-s1.key.json").symlink_to(dst_ok)
     with pytest.raises(ValueError, match="symlink"):
         arena.build_pages(sets, pre_key_dir)
 
@@ -907,3 +1076,7 @@ def test_arena_plant_hardens_symlinks_traversal_nonfinite_and_atomic_writes(
     assert side["role"] == "dropout" and dst_ok.exists()
     assert plant_mod.main([str(src), str(dst_ok)]) == 2
     assert "exists" in capsys.readouterr().err
+
+
+def test_the_page_does_not_promise_names_on_export():
+    assert "export" not in design.DEFAULT_PURPOSE, "the export holds call ids and answers: it never shows a name"

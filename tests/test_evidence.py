@@ -56,6 +56,18 @@ def test_the_file_runs_with_only_its_io_helper_beside_it(tmp_path: Path) -> None
     assert "voicetune/_safe_io.py" in (evidence.__doc__ or "")
 
 
+def test_an_unfrozen_plans_refusal_names_a_command_that_runs(tmp_path: Path) -> None:
+    (tmp_path / "plan-render.jsonl").write_text("".join(json.dumps(r) + "\n" for r in _rows()))
+    with pytest.raises(evidence.PlanError) as err:
+        evidence.check_file(tmp_path)
+    words = str(err.value).split("(", 1)[1].split(")", 1)[0].split()
+    assert words == ["python", "-m", "voicetune.evidence", "RUN", "freeze"]
+    argv = [str(tmp_path) if w == "RUN" else w for w in words[1:]]
+    root = Path(evidence.__file__).parents[1]
+    got = subprocess.run([sys.executable, *argv], capture_output=True, text=True, cwd=root)
+    assert got.returncode == 0, got.stderr
+
+
 def test_freeze_hashes_the_plan_and_keeps_no_line_text() -> None:
     plan = evidence.freeze(_rows())
     assert plan["schema"] == "voicetune-frozen-plan/1"

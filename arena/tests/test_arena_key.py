@@ -264,7 +264,7 @@ const {Window} = createRequire(from)('happy-dom');
 const window = new Window({url: 'file:///arena.html', settings: {enableJavaScriptEvaluation: true, suppressInsecureJavaScriptEnvironmentWarning: true,
   disableJavaScriptFileLoading: true, disableCSSFileLoading: true, navigation: {disableMainFrameNavigation: true}}});
 const plays = [];
-window.HTMLMediaElement.prototype.play = function () { plays.push(this.src); return Promise.resolve(); };
+window.HTMLMediaElement.prototype.play = function () { plays.push(this.src); this.dispatchEvent(new window.Event('playing')); return Promise.resolve(); };
 window.HTMLMediaElement.prototype.pause = function () {};
 const errors = [];
 window.addEventListener('error', (e) => errors.push(String(e.error || e.message)));

@@ -584,7 +584,7 @@ def collect(paths: list[Path]) -> list[Path]:
         elif p.exists():
             out.append(p)
         else:
-            raise FileNotFoundError(p)
+            raise FileNotFoundError(f"{p} is not there")
     return out
 
 
@@ -607,7 +607,7 @@ def gate_run(run: Path, tagger: Tagger, renders: str = "renders", edge_s: float 
         raise ValueError(f"engine {engine!r}: the edge gate knows {sorted(ENGINE_ACTION)}")
     action = ENGINE_ACTION[engine] if refuse else None
     run = Path(run)
-    rows = H.jsonl(run / "gates.jsonl")
+    rows = H.rows_of(run / "gates.jsonl")
     n = head_n = tail_n = refused = warned = newly = 0
     for r in rows:
         p = run / renders / f"{r['id']}.wav"
@@ -680,8 +680,16 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--edge", type=float, default=CLIP_EDGE_S)
     c.add_argument("--profile", default="sensitive", choices=sorted(PROFILES))
     a = ap.parse_args(argv)
+    try:
+        return _run(a)
+    except FileNotFoundError as err:
+        print(f"events: {err}", file=sys.stderr)
+        return 2
+
+
+def _run(a: argparse.Namespace) -> int:
     if a.cmd == "calibrate":
-        rep = calibrate([r for f in a.pos for r in H.jsonl(f)], [r for f in a.neg for r in H.jsonl(f)], a.budget)
+        rep = calibrate([r for f in a.pos for r in H.rows_of(f)], [r for f in a.neg for r in H.rows_of(f)], a.budget)
         text = json.dumps(rep, indent=1, allow_nan=False)
         if a.out:
             _sio.write_text_atomic(a.out, text + "\n")

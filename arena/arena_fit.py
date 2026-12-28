@@ -8,11 +8,13 @@ weight stages, one each way (the "half a win each" convention; it keeps the like
 
 The fit is Hunter's MM algorithm (Hunter 2004, "MM algorithms for generalized Bradley-Terry models", Ann. Statist.
 32(1)) with a weak prior: every entrant also has one win and one loss, at weight `prior`, against a fixed anchor of
-strength 1. The prior keeps an entrant that never won (or never lost) finite and pulls nothing else; it is the
-Bayesian gamma prior in Caron and Doucet (2012). Strengths are reported as log-strength, centered to mean 0.
+strength 1. That is a Beta(prior, prior) prior on each entrant's chance of beating the anchor, and the fit is the peak
+of the posterior over log-strengths. It keeps an entrant that never won (or never lost) finite and pulls every strength
+a little toward the anchor. Strengths are reported as log-strength, centered to mean 0 after the fit.
 
 Intervals are a trial-level bootstrap: resample the trials with replacement, refit, take percentiles. P(best) is the
-share of resamples in which an entrant has the highest strength.
+share of resamples in which an entrant has the highest strength. With a few answers per entrant the 95 % intervals are
+too narrow: in simulated designs of 2 to 52 entrants they held the true value 85 to 94 % of the time.
 
 The stopping rule: the top entrant is *separated* when P(best) >= stop_p (0.95 by default) and every entrant has been
 judged at least min_judged times. Until then `suggest` names the rivals the next sitting should put against the top
@@ -27,6 +29,7 @@ import math
 from collections import Counter
 
 import numpy as np
+from arena_key import chi2_sf
 
 STOP_P = 0.95
 MIN_JUDGED = 3
@@ -85,7 +88,7 @@ def stages_of(trial: dict, answer: dict) -> list[tuple[int, list[int], float]]:
 
 
 def observations(sets: dict, answers: list[dict], kinds: tuple[str, ...] = ("pair", "rank")) -> list[dict]:
-    """Every answered trial as entrant-level stages; an unmarked pair is a tie (the listener's rule), an unmarked rank and an unheard
+    """Every answered trial as entrant-level stages; an unmarked pair is a tie (heard and left as it was: no preference), an unmarked rank and an unheard
     call are skipped."""
     trials = {t["id"]: t for t in sets["trials"]}
     out = []
@@ -149,7 +152,6 @@ def _mm(m, wins, wts, k, prior, iters, tol) -> np.ndarray:
         else:
             per = np.zeros(k)
         new = w_count / (per + 2 * prior / (g + 1.0))
-        new /= np.exp(np.mean(np.log(new)))  # the scale is free; keep the geometric mean at 1
         if np.max(np.abs(np.log(new) - np.log(g))) < tol:
             g = new
             break
@@ -246,38 +248,6 @@ def binom_two_sided(k: int, n: int, p: float = 0.5) -> float:
     return float(min(1.0, sum(x for x in pmf if x <= pmf[k] * (1 + 1e-9))))
 
 
-def chi2_sf(x: float, df: int) -> float:
-    """Upper tail of the chi-square distribution (the regularized upper incomplete gamma Q(df/2, x/2))."""
-    if x <= 0:
-        return 1.0
-    a, z = df / 2.0, x / 2.0
-    if z < a + 1:  # series for P, then 1 - P
-        term = s = 1.0 / a
-        n = a
-        for _ in range(500):
-            n += 1
-            term *= z / n
-            s += term
-            if term < s * 1e-15:
-                break
-        return float(max(0.0, 1.0 - s * math.exp(-z + a * math.log(z) - math.lgamma(a))))
-    # continued fraction for Q (Lentz)
-    b, c, d = z + 1 - a, 1e300, 1.0 / (z + 1 - a)
-    h = d
-    for i in range(1, 500):
-        an = -i * (i - a)
-        b += 2
-        d = an * d + b
-        d = 1e-300 if abs(d) < 1e-300 else d
-        c = b + an / c
-        c = 1e-300 if abs(c) < 1e-300 else c
-        d = 1.0 / d
-        h *= d * c
-        if abs(d * c - 1) < 1e-15:
-            break
-    return float(math.exp(-z + a * math.log(z) - math.lgamma(a)) * h)
-
-
 def wilson(k: float, n: float, z: float = 1.96) -> list[float]:
     """Wilson score interval for k successes in n."""
     if n <= 0:
@@ -357,7 +327,8 @@ def kendall_tau(x: list[str], y: list[str]) -> float:
 
 
 def consistency(sets: dict, answers: list[dict]) -> dict:
-    """Each repeated trial against its original: same pair winner (or both same), or the rank orders' Kendall tau."""
+    """Each repeated trial against its original: same pair winner (or both same), or the rank orders' Kendall tau. One
+    answer a trial is read: with several listeners' files the last one given counts here, so score each alone for this."""
     trials = {t["id"]: t for t in sets["trials"]}
     by_trial = {a["trial"]: a for a in answers if not unheard(a)}
     pairs, ranks = [], []

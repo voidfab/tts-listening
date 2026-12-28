@@ -140,6 +140,23 @@ def test_gate_run_without_words_falls_back_to_the_secondary_arm(tmp_path):
     assert got["bad"]["gate"] == "head" and got["bad"]["head_arm"] == "lead_burst"
 
 
+@pytest.mark.parametrize("cmd", [["gate"], ["trim", "--out", "OUT"]])
+def test_a_run_with_no_gates_file_is_an_error_not_a_zero(tmp_path, capsys, cmd):
+    run, words = tmp_path / "run", tmp_path / "words.jsonl"
+    (run / "renders").mkdir(parents=True)
+    _write(run / "renders" / "bad.wav", BURST)
+    words.write_text(json.dumps({"id": "bad", "t_w1": 0.36}) + "\n")
+    argv = [cmd[0], str(run), "--words", str(words), *(str(tmp_path / "out") if a == "OUT" else a for a in cmd[1:])]
+    assert H.main(argv) == 2
+    got = capsys.readouterr()
+    assert got.out == "" and "gates.jsonl" in got.err
+    assert not (run / "gates.jsonl").exists(), "no empty file is left behind"
+    (run / "gates.jsonl").write_text(json.dumps({"id": "bad"}) + "\n")
+    argv[3] = str(tmp_path / "typo.jsonl")
+    assert H.main(argv) == 2, "a words file that is not there is not an empty one"
+    assert "typo.jsonl" in capsys.readouterr().err
+
+
 def test_a_burst_the_aligner_takes_for_the_first_word_is_still_flagged():
     """Seen in calibration: the aligner put the first word on the burst (t_w1 = 0.08 s) and stretched it over the gap,
     so the head window held only the renderer's digital zero. The burst arm catches it."""

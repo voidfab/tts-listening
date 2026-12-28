@@ -1,14 +1,16 @@
 """The listen key and its decoder: a blind page's exported answers plus the page's private key give per-call verdicts.
 
 A keyed page is an arena page (`arena.py page`) whose calls are all pairs. The page and its answers file stay blind:
-they hold trial ids and -1 / 0 / +1 only. The key, written beside the page when the
-page is built, says what played on each side, so nobody decodes by hand.
+they hold trial ids and -1 / 0 / +1 only. The key, written when the
+page is built, says what played on each side, so nobody decodes by hand. It goes in a folder of its own beside the
+pages folder (PAGES-keys/), never inside it: the pages folder is what a listener is sent.
 
   arena_key.py decode KEY.json ANSWERS.json [--prior EARLIER_ANSWERS.json ...] [--out VERDICTS.json]
         one verdict per call: the role of the side picked (-1 = A, +1 = B), `none` for 0 (a call heard but left
-        unmarked exports as 0: the listener's ternary rule), `unheard` when a clip was never played (left out of every
+        unmarked exports as 0: no preference), `unheard` when a clip was never played (left out of every
         tally), `missing` when the call is absent; a check call (`expect`) passes or fails; a repeat call is read
-        against the earlier sitting's answer when `--prior` gives that file. Prints the verdicts as JSON.
+        against the earlier sitting's answer when `--prior` gives that file. Prints the verdicts as JSON. A KEY.json
+        named in the pages folder (where keys were written before) is looked for in PAGES-keys/ too, and the reverse.
 
 The key (`voice-tune-listen-key/1`):
 
@@ -45,6 +47,23 @@ CHECK_KINDS = ("catch", "attention")
 ANYTHING_ELSE_WRONG = "anything_else_wrong"
 MAX_JSON_BYTES = 16 * 1024 * 1024
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+
+
+def key_dir_for(pages_dir: Path) -> Path:
+    """Where the keys of a pages folder go by default: a sibling, so sending the pages folder sends no key."""
+    d = pages_dir if pages_dir.name else Path(os.path.abspath(pages_dir))
+    return d.with_name(d.name + "-keys")
+
+
+def find_key(path: Path) -> Path:
+    """`path`, or the same key in the other place one can be: PAGES-keys/ for PAGES/ and the reverse (an older
+    key is beside its page). `path` itself when neither is there."""
+    if path.exists() or path.is_symlink():
+        return path
+    others = [key_dir_for(path.parent) / path.name]
+    if path.parent.name.endswith("-keys"):
+        others.append(path.parent.with_name(path.parent.name.removesuffix("-keys")) / path.name)
+    return next((p for p in others if p.is_file()), path)
 
 
 class KeyMismatch(ValueError):
@@ -105,34 +124,21 @@ def _agreement(now: str, before: str) -> str:
 
 
 def chi2_sf(x: float, df: int) -> float:
-    """Upper tail of the chi-square distribution (regularized upper incomplete gamma Q(df/2, x/2))."""
+    """Upper tail of the chi-square distribution, in closed form for whole degrees of freedom.
+
+    Half the degrees of freedom is a whole or a half number, so integrating by parts ends: with z = x / 2, an even df
+    leaves exp(-z) (the tail at df 2) and an odd df erfc(sqrt(z)) (the tail at df 1), and every two degrees above that
+    add exp(-z) z^p / Gamma(p + 1). Each term is positive, so nothing cancels."""
+    if df != int(df):
+        raise ValueError(f"chi2_sf: whole degrees of freedom only, got {df!r}")
     if df <= 0 or x <= 0.0:
         return 1.0
-    a, z = df / 2.0, x / 2.0
-    if z < a + 1.0:
-        term = s = 1.0 / a
-        n = a
-        for _ in range(500):
-            n += 1.0
-            term *= z / n
-            s += term
-            if term < s * 1e-15:
-                break
-        return float(max(0.0, 1.0 - s * math.exp(-z + a * math.log(z) - math.lgamma(a))))
-    b, c, d = z + 1.0 - a, 1e300, 1.0 / (z + 1.0 - a)
-    h = d
-    for i in range(1, 500):
-        an = -i * (i - a)
-        b += 2.0
-        d = an * d + b
-        d = 1e-300 if abs(d) < 1e-300 else d
-        c = b + an / c
-        c = 1e-300 if abs(c) < 1e-300 else c
-        d = 1.0 / d
-        h *= d * c
-        if abs(d * c - 1.0) < 1e-15:
-            break
-    return float(math.exp(-z + a * math.log(z) - math.lgamma(a)) * h)
+    z = x / 2.0
+    powers = [k - (df % 2) / 2.0 for k in range(df % 2, (df + 1) // 2)]
+    terms = [math.exp(p * math.log(z) - z - math.lgamma(p + 1.0)) for p in powers]
+    if df % 2:
+        terms.append(math.erfc(math.sqrt(z)))
+    return min(1.0, math.fsum(terms))
 
 
 def kendall_tau(x: list[str], y: list[str]) -> float:
@@ -486,6 +492,7 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("--prior", type=Path, action="append", default=[], help="an earlier sitting's answers file")
     d.add_argument("--out", type=Path)
     a = ap.parse_args(argv)
+    a.key = find_key(a.key)
     try:
         protected: list[Path] = [a.key, a.answers, *a.prior]
         out = decode(
